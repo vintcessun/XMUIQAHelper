@@ -5,6 +5,7 @@ import os
 
 
 REPLY = "教学认真负责，各方面都做得很好。"
+READY_TIMEOUT_MS = 90_000
 
 
 class IQAHelper:
@@ -148,6 +149,9 @@ class IQAHelper:
             print(f"{name}已评教，跳过")
             return False
         print(f"正在评教{name}")
+        if not self._wait_until_ready():
+            self._dump_diagnostics(f"「{name}」的评价按钮仍被加载遮罩或评教弹窗遮挡")
+            raise RuntimeError("评价页面加载超时，详见 debug_diag.txt / debug_screenshot.png")
         btn.click()
         self.page.wait_for_timeout(2000)
         if not self._fill_form():
@@ -157,6 +161,9 @@ class IQAHelper:
             self._dump_diagnostics("未找到「提交」按钮")
             raise RuntimeError("未找到「提交」按钮，详见 debug_diag.txt / debug_screenshot.png")
         self.page.wait_for_timeout(2000)
+        if not self._wait_until_ready():
+            self._dump_diagnostics(f"提交「{name}」后加载遮罩或评教弹窗仍未消失")
+            raise RuntimeError("提交后等待页面就绪超时，详见 debug_diag.txt / debug_screenshot.png")
         return True
 
     def _fill_form(self):
@@ -188,17 +195,29 @@ class IQAHelper:
                 inp.fill(REPLY)
         return True
 
+    def _wait_until_ready(self, timeout_ms: int = READY_TIMEOUT_MS, poll_ms: int = 200) -> bool:
+        """等待评教弹窗和 Element UI 加载遮罩消失后再操作课程列表。"""
+        deadline = time.monotonic() + timeout_ms / 1000
+        while True:
+            loading = self.page.locator(".el-loading-mask:visible").count()
+            dialog = self.page.locator("#pjcz:visible").count()
+            if loading == 0 and dialog == 0:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            self.page.wait_for_timeout(poll_ms)
+
     def _ensure_course_list(self):
         """确保当前处在课程列表页(/pk)，必要时回到该页。"""
         try:
             self.page.locator("tbody tr").first.wait_for(state="visible", timeout=5000)
-            return True
+            return self._wait_until_ready()
         except Exception:
             pass
         try:
             self.page.goto("https://iqa.xmu.edu.cn/pk", timeout=15000)
             self.page.locator("tbody tr").first.wait_for(state="visible", timeout=10000)
-            return True
+            return self._wait_until_ready()
         except Exception:
             return False
 
@@ -224,7 +243,9 @@ class IQAHelper:
                 print("本评教所有课程已评完")
                 break
             self.eval_item(target)
-            self._ensure_course_list()
+            if not self._ensure_course_list():
+                self._dump_diagnostics("提交后未能返回可操作的课程列表")
+                raise RuntimeError("提交后等待课程列表就绪超时，详见 debug_diag.txt / debug_screenshot.png")
             self.page.wait_for_timeout(1500)
 
 
